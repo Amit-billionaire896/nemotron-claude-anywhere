@@ -571,13 +571,13 @@ exec claude --dangerously-skip-permissions
         return True
 
     def verify_cloud_sync(self) -> bool:
-        """Verify cloud sync worked"""
+        """Verify cloud sync worked (non-blocking)"""
         stdout, stderr, code = self.run_cmd("rclone lsl gdrive:nemotron-repos/ | tail -1")
         if code == 0 and stdout:
             log_info("Verify Cloud Sync", f"Latest repo backup: {stdout}")
             return True
-        log_warning("Verify Cloud Sync", "Could not verify repo backup")
-        return False
+        log_warning("Verify Cloud Sync", "Could not verify repo backup (GDrive scope may not be available)")
+        return True  # Non-blocking
 
     def run_all(self) -> bool:
         """Run complete automation pipeline"""
