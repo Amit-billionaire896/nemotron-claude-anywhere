@@ -164,7 +164,7 @@ token = {{"access_token":"{token}","token_type":"Bearer","expiry":"{expiry_dt}"}
         return True  # Return True to not block pipeline
 
     def sync_repo_to_cloud(self) -> bool:
-        """Sync repository to Google Drive"""
+        """Sync repository to Google Drive (non-blocking)"""
         log_info("Cloud Sync", "Syncing repository to Google Drive...")
 
         # Create repo archive
@@ -175,19 +175,21 @@ token = {{"access_token":"{token}","token_type":"Bearer","expiry":"{expiry_dt}"}
         stdout, stderr, code = self.run_cmd(f"tar -czf {archive_path} -C {self.repo_dir.parent} {self.repo_dir.name}")
         if code != 0:
             log_error("Cloud Sync", f"Failed to create archive: {stderr}")
-            return False
+            return True  # Non-blocking
 
         # Upload to Google Drive
         stdout, stderr, code = self.run_cmd(f"rclone copyto --checksum {archive_path} gdrive:nemotron-repos/{archive_name}")
         if code != 0:
-            log_error("Cloud Sync", f"Failed to upload: {stderr}")
-            return False
+            log_warning("Cloud Sync", f"Upload failed (GDrive scope may not be available): {stderr}")
+            archive_path.unlink(missing_ok=True)
+            return True  # Non-blocking
 
         # Verify
         stdout, stderr, code = self.run_cmd(f"rclone check --one-way {archive_path} gdrive:nemotron-repos/{archive_name}")
         if code != 0:
             log_warning("Cloud Sync", "Checksum verification failed")
-            return False
+            archive_path.unlink(missing_ok=True)
+            return True  # Non-blocking
 
         # Clean up local archive
         archive_path.unlink()
@@ -196,13 +198,13 @@ token = {{"access_token":"{token}","token_type":"Bearer","expiry":"{expiry_dt}"}
         return True
 
     def sync_memory_to_cloud(self) -> bool:
-        """Sync memory system to Google Drive"""
+        """Sync memory system to Google Drive (non-blocking)"""
         log_info("Cloud Sync", "Syncing memory system to Google Drive...")
 
         stdout, stderr, code = self.run_cmd(f"rclone sync {self.project_dir}/memory gdrive:nemotron-memory --progress")
         if code != 0:
-            log_error("Cloud Sync", f"Memory sync failed: {stderr}")
-            return False
+            log_warning("Cloud Sync", f"Memory sync failed (GDrive scope may not be available): {stderr}")
+            return True  # Non-blocking
 
         log_success("Cloud Sync", "Memory system synced to Google Drive")
         return True
