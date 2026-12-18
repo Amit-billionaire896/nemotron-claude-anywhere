@@ -526,7 +526,10 @@ exec claude --dangerously-skip-permissions
             # Push to existing repo
             self.run_cmd("git add .", cwd=self.repo_dir)
             self.run_cmd('git commit -m "Update: nemotron-claude-anywhere"', cwd=self.repo_dir)
-            stdout, stderr, code = self.run_cmd("git push origin main", cwd=self.repo_dir)
+            # Get current branch
+            stdout, _, _ = self.run_cmd("git branch --show-current", cwd=self.repo_dir)
+            branch = stdout.strip() or "master"
+            stdout, stderr, code = self.run_cmd(f"git push origin {branch}", cwd=self.repo_dir)
             if code != 0:
                 log_error("GitHub Push", f"Failed to push: {stderr}")
                 return False
