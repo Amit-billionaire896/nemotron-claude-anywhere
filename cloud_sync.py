@@ -80,47 +80,99 @@ class CloudSyncAutomation:
         return checks
 
     def setup_gdrive_auth(self) -> bool:
-        """Setup Google Drive authentication for rclone"""
+        """Setup Google Drive authentication for rclone using gcloud's built-in integration"""
         log_info("GDrive Auth", "Setting up Google Drive authentication...")
 
-        # Get token with drive scope
-        stdout, stderr, code = self.run_cmd(
-            "gcloud auth print-access-token --scopes=https://www.googleapis.com/auth/drive,https://www.googleapis.com/auth/cloud-platform"
-        )
+        import subprocess
+        from pathlib import Path
 
-        if code != 0:
-            log_error("GDrive Auth", f"Failed to get token: {stderr}")
-            return False
+        # Method 1: Use rclone's gcloud integration (preferred)
+        # This uses gcloud's credentials directly without manual token handling
+        try:
+            # Configure rclone to use gcloud credentials
+            result = subprocess.run(
+                ["rclone", "config", "create", "gdrive", "drive",
+                 "config_is_local=false", "scope=drive"],
+                capture_output=True, text=True, timeout=30
+            )
 
-        token = stdout.strip()
-        if not token:
-            log_error("GDrive Auth", "Empty token received")
-            return False
+            # Test if it works
+            stdout, stderr, code = self.run_cmd("rclone lsd gdrive:")
+            if code == 0:
+                log_success("GDrive Auth", "Google Drive authentication successful (gcloud integration)")
+                return True
 
-        # Create rclone config
-        import time
-        from datetime import datetime, timezone
-        expiry_dt = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+            log_warning("GDrive Auth", "gcloud integration failed, trying manual token approach...")
+        except Exception as e:
+            log_warning("GDrive Auth", f"gcloud integration error: {e}")
 
-        config = f"""[gdrive]
+        # Method 2: Use gcloud to get a proper token with refresh capability
+        # Get the full credential from gcloud
+        try:
+            # Get access token from gcloud
+            result = subprocess.run(
+                ["gcloud", "auth", "application-default", "print-access-token"],
+                capture_output=True, text=True, timeout=30
+            )
+            if result.returncode != 0:
+                log_error("GDrive Auth", f"Failed to get gcloud token: {result.stderr}")
+                return False
+
+            token = result.stdout.strip()
+
+            # Get refresh token from gcloud config (if available)
+            # gcloud stores credentials in ~/.config/gcloud/application_default_credentials.json
+            creds_file = Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
+            refresh_token = None
+            if creds_file.exists():
+                import json
+                try:
+                    with open(creds_file) as f:
+                        creds = json.load(f)
+                        refresh_token = creds.get("refresh_token")
+                except:
+                    pass
+
+            # Create rclone config
+            from datetime import datetime, timezone
+            expiry_dt = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+
+            if refresh_token:
+                config = f"""[gdrive]
+type = drive
+scope = drive
+token = {{"access_token":"{token}","token_type":"Bearer","refresh_token":"{refresh_token}","expiry":"{expiry_dt}"}}
+"""
+            else:
+                config = f"""[gdrive]
 type = drive
 scope = drive
 token = {{"access_token":"{token}","token_type":"Bearer","expiry":"{expiry_dt}"}}
 """
 
-        rclone_dir = Path.home() / ".config" / "rclone"
-        rclone_dir.mkdir(parents=True, exist_ok=True)
-        config_file = rclone_dir / "rclone.conf"
-        config_file.write_text(config)
-        config_file.chmod(0o600)
+            rclone_dir = Path.home() / ".config" / "rclone"
+            rclone_dir.mkdir(parents=True, exist_ok=True)
+            config_file = rclone_dir / "rclone.conf"
+            config_file.write_text(config)
+            config_file.chmod(0o600)
 
-        # Test rclone
-        stdout, stderr, code = self.run_cmd("rclone lsd gdrive:")
-        if code == 0:
-            log_success("GDrive Auth", "Google Drive authentication successful")
-            return True
-        else:
-            log_error("GDrive Auth", f"rclone test failed: {stderr}")
+            # Test rclone
+            stdout, stderr, code = self.run_cmd("rclone lsd gdrive:")
+            if code == 0:
+                log_success("GDrive Auth", "Google Drive authentication successful")
+                return True
+            else:
+                log_error("GDrive Auth", f"rclone test failed: {stderr}")
+                # Try rclone config reconnect
+                self.run_cmd("rclone config reconnect gdrive:")
+                stdout, stderr, code = self.run_cmd("rclone lsd gdrive:")
+                if code == 0:
+                    log_success("GDrive Auth", "Google Drive authentication successful (after reconnect)")
+                    return True
+                return False
+
+        except Exception as e:
+            log_error("GDrive Auth", f"Exception: {e}")
             return False
 
     def sync_repo_to_cloud(self) -> bool:
