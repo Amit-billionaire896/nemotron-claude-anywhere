@@ -529,6 +529,9 @@ exec claude --dangerously-skip-permissions
             # Get current branch
             stdout, _, _ = self.run_cmd("git branch --show-current", cwd=self.repo_dir)
             branch = stdout.strip() or "master"
+            # Use HTTPS with token
+            token = self.run_cmd("gh auth token")[0].strip()
+            self.run_cmd(f"git remote set-url origin https://{token}@github.com/{repo_name}.git", cwd=self.repo_dir)
             stdout, stderr, code = self.run_cmd(f"git push origin {branch}", cwd=self.repo_dir)
             if code != 0:
                 log_error("GitHub Push", f"Failed to push: {stderr}")
