@@ -1,299 +1,285 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Universal installer for nemotron-claude-anywhere
+# Auto-detects: Android Termux vs Google Cloud Shell/Linux
+
 set -euo pipefail
 
-# Universal installer for nemotron-claude-anywhere
-# Auto-detects Android Termux vs Google Cloud Shell/Linux
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
 
-REPO_DIR="${REPO_DIR:-$HOME/nemotron-claude-anywhere}"
-LOG_FILE="$HOME/install.log"
-
-log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"
-}
-
-error() {
-    log "ERROR: $*"
-    exit 1
-}
-
-warn() {
-    log "WARN: $*"
-}
-
-info() {
-    log "INFO: $*"
-}
+log_info() { echo -e "${BLUE}[INFO]${NC} $*"; }
+log_success() { echo -e "${GREEN}[SUCCESS]${NC} $*"; }
+log_warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
 # Detect environment
 detect_env() {
-    if [[ -d "/data/data/com.termux" ]] || [[ "$PREFIX" == *"com.termux"* ]]; then
+    if [[ -d "/data/data/com.termux" ]] || [[ "${TERMUX_VERSION:-}" != "" ]]; then
         echo "termux"
-    elif [[ -n "${CLOUD_SHELL:-}" ]] || [[ -f "/google/devshell/bashrc" ]] || [[ "$HOSTNAME" == *"cloudshell"* ]]; then
-        echo "cloudshell"
+    elif [[ -f "/.dockerenv" ]] || grep -q "google" /proc/version 2>/dev/null || [[ "${CLOUD_SHELL:-}" == "true" ]]; then
+        echo "cloud-shell"
     else
         echo "linux"
     fi
 }
 
 ENV=$(detect_env)
-info "Detected environment: $ENV"
+log_info "Detected environment: $ENV"
 
-# ============================================
-# TERMUX INSTALLATION
-# ============================================
+# ============================================================
+# TERMUX (Android) Installation
+# ============================================================
 install_termux() {
-    info "Starting Termux installation..."
+    log_info "Installing for Termux (Android)..."
 
     # Update packages
-    info "Updating Termux packages..."
     pkg update -y && pkg upgrade -y
 
-    # Install required packages
-    info "Installing proot-distro, rclone, git..."
+    # Install core packages
     pkg install -y proot-distro rclone git python curl wget
 
     # Create to-gdrive script
-    info "Creating to-gdrive script..."
-    cat > "$PREFIX/bin/to-gdrive" << 'TOGDRIVE_EOF'
-#!/bin/bash
-# Backup proot-distro ubuntu to Google Drive via rclone
+    cat > "$PREFIX/bin/to-gdrive" << 'EOF'
+#!/usr/bin/env bash
+# Backup local repo to Google Drive via rclone
 set -euo pipefail
 
-DISTRO_NAME="${1:-ubuntu}"
-BACKUP_DIR="$HOME/.termux-backups"
-TIMESTAMP=$(date '+%Y%m%d_%H%M%S')
-BACKUP_NAME="${DISTRO_NAME}_${TIMESTAMP}.tar.gz"
+REPO_DIR="${1:-$HOME/nemotron-claude-anywhere}"
+REMOTE_NAME="${RCLONE_REMOTE:-gdrive}"
+REMOTE_PATH="${RCLONE_PATH:-nemotron-claude-anywhere}"
 
-mkdir -p "$BACKUP_DIR"
+log_info() { echo -e "\033[0;34m[INFO]\033[0m $*"; }
+log_success() { echo -e "\033[0;32m[SUCCESS]\033[0m $*"; }
+log_error() { echo -e "\033[0;31m[ERROR]\033[0m $*"; }
 
-info() { echo "[INFO] $*"; }
-error() { echo "[ERROR] $*" >&2; exit 1; }
+if ! command -v rclone &> /dev/null; then
+    log_error "rclone not installed. Run install.sh first."
+    exit 1
+fi
 
-info "Backing up proot-distro '$DISTRO_NAME' to $BACKUP_DIR/$BACKUP_NAME"
-proot-distro backup "$DISTRO_NAME" "$BACKUP_DIR/$BACKUP_NAME"
+if ! rclone listremotes | grep -q "^${REMOTE_NAME}:"; then
+    log_error "Remote '$REMOTE_NAME' not configured. Run 'rclone config' first."
+    exit 1
+fi
 
-info "Verifying backup with rclone checksum..."
-rclone copyto --checksum "$BACKUP_DIR/$BACKUP_NAME" "gdrive:termux-backups/$BACKUP_NAME"
-rclone check --one-way "$BACKUP_DIR/$BACKUP_NAME" "gdrive:termux-backups/$BACKUP_NAME"
+log_info "Backing up $REPO_DIR to $REMOTE_NAME:$REMOTE_PATH"
+rclone copyto --checksum --progress "$REPO_DIR" "$REMOTE_NAME:$REMOTE_PATH"
+rclone check --one-way "$REPO_DIR" "$REMOTE_NAME:$REMOTE_PATH"
+log_success "Backup complete and verified"
 
-info "Removing local backup..."
-rm "$BACKUP_DIR/$BACKUP_NAME"
-
-info "Backup complete: gdrive:termux-backups/$BACKUP_NAME"
-TOGDRIVE_EOF
+# Optionally remove local (comment out if you want to keep local)
+# rm -rf "$REPO_DIR"
+# log_info "Local copy removed"
+EOF
     chmod +x "$PREFIX/bin/to-gdrive"
 
     # Create from-gdrive script
-    info "Creating from-gdrive script..."
-    cat > "$PREFIX/bin/from-gdrive" << 'FROMGDRIVE_EOF'
-#!/bin/bash
-# Restore proot-distro ubuntu from Google Drive via rclone
+    cat > "$PREFIX/bin/from-gdrive" << 'EOF'
+#!/usr/bin/env bash
+# Restore repo from Google Drive via rclone
 set -euo pipefail
 
-DISTRO_NAME="${1:-ubuntu}"
-BACKUP_DIR="$HOME/.termux-backups"
+REPO_DIR="${1:-$HOME/nemotron-claude-anywhere}"
+REMOTE_NAME="${RCLONE_REMOTE:-gdrive}"
+REMOTE_PATH="${RCLONE_PATH:-nemotron-claude-anywhere}"
 
-mkdir -p "$BACKUP_DIR"
+log_info() { echo -e "\033[0;34m[INFO]\033[0m $*"; }
+log_success() { echo -e "\033[0;32m[SUCCESS]\033[0m $*"; }
+log_error() { echo -e "\033[0;31m[ERROR]\033[0m $*"; }
 
-info() { echo "[INFO] $*"; }
-error() { echo "[ERROR] $*" >&2; exit 1; }
-
-# List available backups
-info "Available backups on Google Drive:"
-rclone lsl gdrive:termux-backups/ | grep "${DISTRO_NAME}_" | awk '{print $NF}' | sort -r
-
-read -p "Enter backup filename to restore (or 'latest'): " BACKUP_NAME
-
-if [[ "$BACKUP_NAME" == "latest" ]]; then
-    BACKUP_NAME=$(rclone lsl gdrive:termux-backups/ | grep "${DISTRO_NAME}_" | awk '{print $NF}' | sort -r | head -1)
+if ! command -v rclone &> /dev/null; then
+    log_error "rclone not installed. Run install.sh first."
+    exit 1
 fi
 
-if [[ -z "$BACKUP_NAME" ]]; then
-    error "No backup selected"
+if ! rclone listremotes | grep -q "^${REMOTE_NAME}:"; then
+    log_error "Remote '$REMOTE_NAME' not configured. Run 'rclone config' first."
+    exit 1
 fi
 
-info "Downloading $BACKUP_NAME from Google Drive..."
-rclone copyto --checksum "gdrive:termux-backups/$BACKUP_NAME" "$BACKUP_DIR/$BACKUP_NAME"
-
-info "Restoring proot-distro '$DISTRO_NAME'..."
-proot-distro restore "$DISTRO_NAME" "$BACKUP_DIR/$BACKUP_NAME"
-
-info "Cleaning up..."
-rm "$BACKUP_DIR/$BACKUP_NAME"
-
-info "Restore complete!"
-FROMGDRIVE_EOF
+log_info "Restoring $REMOTE_NAME:$REMOTE_PATH to $REPO_DIR"
+rclone copyto --checksum --progress "$REMOTE_NAME:$REMOTE_PATH" "$REPO_DIR"
+log_success "Restore complete"
+EOF
     chmod +x "$PREFIX/bin/from-gdrive"
 
-    # Install Ubuntu in proot-distro
-    info "Installing Ubuntu in proot-distro..."
+    # Install Ubuntu via proot-distro
+    log_info "Installing Ubuntu via proot-distro..."
     proot-distro install ubuntu
 
     # Run the installer inside Ubuntu
-    info "Running installer inside Ubuntu..."
-    proot-distro login ubuntu --bind "$REPO_DIR:/repo" -- bash /repo/install.sh
+    log_info "Running installer inside Ubuntu proot..."
+    proot-distro login ubuntu --bind "$PWD:/repo" -- bash /repo/install.sh
 }
 
-# ============================================
-# LINUX / CLOUD SHELL INSTALLATION
-# ============================================
+# ============================================================
+# LINUX / CLOUD SHELL Installation
+# ============================================================
 install_linux() {
-    info "Starting Linux/Cloud Shell installation..."
+    log_info "Installing for Linux/Cloud Shell..."
 
     # Fix broken rust-coreutils if present (Debian/Ubuntu)
     if dpkg -l | grep -q rust-coreutils; then
-        info "Fixing broken rust-coreutils..."
-        sudo dpkg --remove --force-remove-reinstreq rust-coreutils 2>/dev/null || true
-        sudo apt-get install -f -y
+        log_warn "Fixing broken rust-coreutils..."
+        apt-get remove -y rust-coreutils 2>/dev/null || true
+        apt-get install -y coreutils 2>/dev/null || true
     fi
 
     # Install system packages
-    info "Installing system packages..."
-    sudo apt-get update -y
-    sudo apt-get install -y python3-venv curl git nodejs npm
+    apt-get update -y
+    apt-get install -y python3-venv curl git nodejs npm rclone
+
+    # Setup npm global directory
+    mkdir -p ~/.npm-global
+    npm config set prefix ~/.npm-global
+    export PATH=~/.npm-global/bin:$PATH
+    echo 'export PATH=~/.npm-global/bin:$PATH' >> ~/.bashrc
 
     # Create Python virtual environment
-    info "Creating Python virtual environment..."
-    python3 -m venv "$HOME/ai-proxy-env"
-    source "$HOME/ai-proxy-env/bin/activate"
+    log_info "Creating Python virtual environment..."
+    python3 -m venv ~/ai-proxy-env
+    source ~/ai-proxy-env/bin/activate
 
     # Install Python requirements
-    info "Installing Python requirements..."
     pip install --upgrade pip
-    pip install -r "$REPO_DIR/requirements.txt"
+    pip install -r requirements.txt
 
     # Install Claude Code globally via npm
-    info "Installing @anthropic-ai/claude-code..."
-    mkdir -p "$HOME/.npm-global"
-    npm config set prefix "$HOME/.npm-global"
-    export PATH="$HOME/.npm-global/bin:$PATH"
+    log_info "Installing @anthropic-ai/claude-code..."
     npm install -g @anthropic-ai/claude-code
 
     # Copy proxy.py to home
-    info "Copying proxy.py to ~/proxy.py..."
-    cp "$REPO_DIR/proxy.py" "$HOME/proxy.py"
+    cp proxy.py ~/proxy.py
+    log_success "Copied proxy.py to ~/proxy.py"
 
-    # Create Claude settings
-    info "Creating ~/.claude/settings.json..."
-    mkdir -p "$HOME/.claude"
-    cat > "$HOME/.claude/settings.json" << 'SETTINGS_EOF'
+    # Write ~/.claude/settings.json
+    mkdir -p ~/.claude
+    cat > ~/.claude/settings.json << 'EOF'
 {
   "permissions": {
     "defaultMode": "bypassPermissions"
   }
 }
-SETTINGS_EOF
+EOF
+    log_success "Wrote ~/.claude/settings.json"
 
-    # Create Claude config
-    info "Creating ~/.claude.json..."
-    cat > "$HOME/.claude.json" << 'CLAUDE_EOF'
+    # Write ~/.claude.json
+    cat > ~/.claude.json << 'EOF'
 {
   "hasCompletedOnboarding": true
 }
-CLAUDE_EOF
+EOF
+    log_success "Wrote ~/.claude.json"
 
-    # Get NVIDIA_API_KEY from user
-    info "Reading NVIDIA_API_KEY from terminal..."
-    read -s -p "Enter NVIDIA_API_KEY: " NVIDIA_API_KEY
-    echo
-    if [[ -z "$NVIDIA_API_KEY" ]]; then
-        error "NVIDIA_API_KEY cannot be empty"
+    # Read NVIDIA_API_KEY from /dev/tty
+    log_info "Reading NVIDIA_API_KEY..."
+    if [[ -t 0 ]]; then
+        read -rsp "Enter NVIDIA_API_KEY: " NVIDIA_API_KEY
+        echo
+    else
+        read -r NVIDIA_API_KEY < /dev/tty
     fi
 
-    # Write .env file
-    info "Writing ~/.env..."
-    cat > "$HOME/.env" << ENV_EOF
-NVIDIA_API_KEY=$NVIDIA_API_KEY
-ENV_EOF
-    chmod 600 "$HOME/.env"
+    if [[ -z "$NVIDIA_API_KEY" ]]; then
+        log_error "NVIDIA_API_KEY cannot be empty!"
+        exit 1
+    fi
 
-    # Create start-ai script
-    info "Creating ~/bin/start-ai..."
-    mkdir -p "$HOME/bin"
-    cat > "$HOME/bin/start-ai" << 'START_AI_EOF'
-#!/bin/bash
+    # Write ~/.env
+    cat > ~/.env << EOF
+NVIDIA_API_KEY=$NVIDIA_API_KEY
+ANTHROPIC_BASE_URL=http://127.0.0.1:4000
+ANTHROPIC_AUTH_TOKEN=sk-dummy
+ANTHROPIC_MODEL=claude-sonnet-5-5
+ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-4-5
+EOF
+    chmod 600 ~/.env
+    log_success "Wrote ~/.env (chmod 600)"
+
+    # Create ~/bin/start-ai
+    mkdir -p ~/bin
+    cat > ~/bin/start-ai << 'EOF'
+#!/usr/bin/env bash
+# Start AI proxy server and run Claude Code
+
 set -euo pipefail
 
 # Load environment
-source "$HOME/.env"
+source ~/.env
+export ANTHROPIC_BASE_URL
+export ANTHROPIC_AUTH_TOKEN
+export ANTHROPIC_MODEL
+export ANTHROPIC_SMALL_FAST_MODEL
 
-# Set Anthropic proxy environment variables
-export ANTHROPIC_BASE_URL="http://127.0.0.1:4000"
-export ANTHROPIC_AUTH_TOKEN="sk-dummy"
-export ANTHROPIC_MODEL="claude-sonnet-5-5"
-export ANTHROPIC_SMALL_FAST_MODEL="claude-haiku-4-5"
-
-# Activate virtual environment
-source "$HOME/ai-proxy-env/bin/activate"
+# Activate venv
+source ~/ai-proxy-env/bin/activate
 
 # Start proxy server in background
-cd "$HOME"
-uvicorn proxy:app --host 127.0.0.1 --port 4000 > "$HOME/proxy.log" 2>&1 &
+log_info() { echo -e "\033[0;34m[INFO]\033[0m $*"; }
+log_success() { echo -e "\033[0;32m[SUCCESS]\033[0m $*"; }
+log_error() { echo -e "\033[0;31m[ERROR]\033[0m $*"; }
+
+cd ~/my-project
+
+log_info "Starting proxy server on 127.0.0.1:4000..."
+uvicorn proxy:app --host 127.0.0.1 --port 4000 > ~/proxy.log 2>&1 &
 PROXY_PID=$!
 
-# Function to cleanup on exit
-cleanup() {
-    kill $PROXY_PID 2>/dev/null || true
-    exit 0
-}
-trap cleanup EXIT INT TERM
-
-# Wait for server to be healthy
-info "Waiting for proxy server to start..."
+# Poll health endpoint
+log_info "Waiting for proxy to be ready..."
 for i in {1..30}; do
-    if curl -sf http://127.0.0.1:4000/health >/dev/null 2>&1; then
-        info "Proxy server is healthy!"
+    if curl -sf http://127.0.0.1:4000/health > /dev/null; then
+        log_success "Proxy server is healthy"
         break
     fi
     sleep 1
 done
 
-if ! curl -sf http://127.0.0.1:4000/health >/dev/null 2>&1; then
-    error "Proxy server failed to start. Check $HOME/proxy.log"
-    cat "$HOME/proxy.log"
+if ! curl -sf http://127.0.0.1:4000/health > /dev/null; then
+    log_error "Proxy server failed to start. Check ~/proxy.log"
+    kill $PROXY_PID 2>/dev/null || true
     exit 1
 fi
 
-# Run claude in my-project directory
-mkdir -p "$HOME/my-project"
-cd "$HOME/my-project"
-exec claude --dangerously-skip-permissions
-START_AI_EOF
-    chmod +x "$HOME/bin/start-ai"
+# Run Claude Code with dangerous permissions skip
+log_info "Starting Claude Code..."
+claude --dangerously-skip-permissions
 
-    # Add ~/bin to PATH in bashrc if not already there
-    if ! grep -q 'export PATH="$HOME/bin:$PATH"' "$HOME/.bashrc" 2>/dev/null; then
-        echo 'export PATH="$HOME/bin:$PATH"' >> "$HOME/.bashrc"
-    fi
-    if ! grep -q 'export PATH="$HOME/.npm-global/bin:$PATH"' "$HOME/.bashrc" 2>/dev/null; then
-        echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> "$HOME/.bashrc"
+# Cleanup on exit
+log_info "Shutting down proxy server (PID: $PROXY_PID)..."
+kill $PROXY_PID 2>/dev/null || true
+wait $PROXY_PID 2>/dev/null || true
+log_success "Done"
+EOF
+    chmod +x ~/bin/start-ai
+    log_success "Created ~/bin/start-ai"
+
+    # Add ~/bin to PATH if not already
+    if ! echo "$PATH" | grep -q "$HOME/bin"; then
+        echo 'export PATH=$HOME/bin:$PATH' >> ~/.bashrc
+        export PATH=$HOME/bin:$PATH
     fi
 
-    info "Linux/Cloud Shell installation complete!"
-    info "Run 'start-ai' to launch the system"
+    log_success "Linux/Cloud Shell installation complete!"
+    log_info "Run 'start-ai' to launch the proxy and Claude Code"
 }
 
-# ============================================
-# MAIN
-# ============================================
-main() {
-    info "=== nemotron-claude-anywhere installer ==="
-    info "Repository: $REPO_DIR"
-    info "Environment: $ENV"
-
-    case "$ENV" in
-        termux)
-            install_termux
-            ;;
-        cloudshell|linux)
-            install_linux
-            ;;
-        *)
-            error "Unknown environment: $ENV"
-            ;;
-    esac
-
-    info "=== Installation complete ==="
-}
-
-main "$@"
+# ============================================================
+# Main
+# ============================================================
+case "$ENV" in
+    termux)
+        install_termux
+        ;;
+    cloud-shell|linux)
+        install_linux
+        ;;
+    *)
+        log_error "Unknown environment: $ENV"
+        exit 1
+        ;;
+esac

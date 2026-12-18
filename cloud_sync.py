@@ -16,7 +16,7 @@ from typing import Dict, List, Optional
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent))
-from memory_system import memory, LogLevel, add_task, update_task, log_info, log_warning, log_error, log_alert, log_success
+from memory_system import LogLevel, add_task, update_task, log_info, log_warning, log_error, log_alert, log_success, get_memory
 
 
 class CloudSyncAutomation:
@@ -565,12 +565,13 @@ def main():
     print("\n" + "="*50)
     print("AUTOMATION SUMMARY")
     print("="*50)
-    stats = memory.get_stats()
+    m = get_memory()
+    stats = m.get_stats()
     for k, v in stats.items():
         print(f"  {k}: {v}")
 
-    print(f"\nMemory Dashboard: http://127.0.0.1:8765")
-    print(f"Session: {memory.session_id}")
+    print(f"\nMemory Dashboard: http://127.0.0.1:{m.web_server_port}")
+    print(f"Session: {m.session_id}")
 
 
 if __name__ == "__main__":

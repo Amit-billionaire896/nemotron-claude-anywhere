@@ -12,6 +12,7 @@ import sqlite3
 import hashlib
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional, Any
@@ -221,6 +222,8 @@ class MemorySystem:
 
             def run_server():
                 handler = lambda *args, **kwargs: MemoryHandler(*args, memory_system=self, **kwargs)
+                # Allow address reuse to avoid "Address already in use" errors
+                socketserver.TCPServer.allow_reuse_address = True
                 with socketserver.TCPServer(("127.0.0.1", self.web_server_port), handler) as httpd:
                     httpd.serve_forever()
 
@@ -480,7 +483,8 @@ class MemorySystem:
     # ============================================
     def add_memory(self, type: str, title: str, content: str, tags: List[str] = None, project: str = "default", status: str = "completed", metadata: Dict = None) -> str:
         """Add a memory entry"""
-        entry_id = f"mem_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{hashlib.md5(content.encode()).hexdigest()[:8]}"
+        # Use UUID for guaranteed uniqueness
+        entry_id = f"mem_{uuid.uuid4().hex[:16]}"
         tags = tags or []
         metadata = metadata or {}
 
@@ -530,7 +534,7 @@ class MemorySystem:
     # ============================================
     def add_task(self, title: str, description: str, priority: int = 2, tags: List[str] = None, project: str = "default", dependencies: List[str] = None) -> str:
         """Add a task"""
-        task_id = f"task_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{hashlib.md5(title.encode()).hexdigest()[:8]}"
+        task_id = f"task_{uuid.uuid4().hex[:16]}"
         tags = tags or []
         dependencies = dependencies or []
 
@@ -609,7 +613,7 @@ class MemorySystem:
     # ============================================
     def alert(self, title: str, message: str, level: LogLevel = LogLevel.ALERT):
         """Create an alert/warning/error"""
-        alert_id = f"alert_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{hashlib.md5(message.encode()).hexdigest()[:8]}"
+        alert_id = f"alert_{uuid.uuid4().hex[:16]}"
 
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
@@ -733,57 +737,65 @@ class MemorySystem:
 
 
 # Global instance
-memory = MemorySystem()
+# Global memory instance (lazy initialization)
+_memory_instance = None
+
+def get_memory() -> MemorySystem:
+    global _memory_instance
+    if _memory_instance is None:
+        _memory_instance = MemorySystem()
+    return _memory_instance
 
 # Convenience functions
 def log_info(title: str, message: str):
-    memory.alert(title, message, LogLevel.INFO)
+    get_memory().alert(title, message, LogLevel.INFO)
 
 def log_warning(title: str, message: str):
-    memory.alert(title, message, LogLevel.WARNING)
+    get_memory().alert(title, message, LogLevel.WARNING)
 
 def log_error(title: str, message: str):
-    memory.alert(title, message, LogLevel.ERROR)
+    get_memory().alert(title, message, LogLevel.ERROR)
 
 def log_alert(title: str, message: str):
-    memory.alert(title, message, LogLevel.ALERT)
+    get_memory().alert(title, message, LogLevel.ALERT)
 
 def log_success(title: str, message: str):
-    memory.alert(title, message, LogLevel.SUCCESS)
+    get_memory().alert(title, message, LogLevel.SUCCESS)
 
 def add_task(title: str, description: str, **kwargs):
-    return memory.add_task(title, description, **kwargs)
+    return get_memory().add_task(title, description, **kwargs)
 
 def update_task(task_id: str, **kwargs):
-    memory.update_task(task_id, **kwargs)
+    get_memory().update_task(task_id, **kwargs)
 
 def add_memory(type: str, title: str, content: str, **kwargs):
-    return memory.add_memory(type, title, content, **kwargs)
+    return get_memory().add_memory(type, title, content, **kwargs)
 
 
 if __name__ == "__main__":
     # Demo
+    m = get_memory()
     print("Memory System initialized")
-    print(f"Web UI: http://127.0.0.1:{memory.web_server_port}")
-    print(f"Session: {memory.session_id}")
+    print(f"Web UI: http://127.0.0.1:{m.web_server_port}")
+    print(f"Session: {m.session_id}")
 
     # Add some test data
-    memory.add_task("Setup repository", "Create nemotron-claude-anywhere repo with all 4 files", priority=1, tags=["setup", "repo"])
-    memory.add_task("Test proxy", "Verify both models respond with 200 OK", priority=1, tags=["test", "proxy"])
-    memory.add_task("Push to GitHub", "Push repository as public repo", priority=2, tags=["deploy", "github"])
+    m.add_task("Setup repository", "Create nemotron-claude-anywhere repo with all 4 files", priority=1, tags=["setup", "repo"])
+    m.add_task("Test proxy", "Verify both models respond with 200 OK", priority=1, tags=["test", "proxy"])
+    m.add_task("Push to GitHub", "Push repository as public repo", priority=2, tags=["deploy", "github"])
 
-    memory.add_memory("note", "Repository created", "Created nemotron-claude-anywhere with requirements.txt, install.sh, proxy.py, .gitignore", tags=["setup"])
-    memory.add_memory("output", "Proxy test", "Both nemotron-3-ultra and nemotron-3-nano respond correctly", tags=["test"])
+    m.add_memory("note", "Repository created", "Created nemotron-claude-anywhere with requirements.txt, install.sh, proxy.py, .gitignore", tags=["setup"])
+    m.add_memory("output", "Proxy test", "Both nemotron-3-ultra and nemotron-3-nano respond correctly", tags=["test"])
 
     log_success("System Ready", "All components initialized successfully")
     log_warning("API Key", "NVIDIA_API_KEY needs to be set in ~/.env")
-    log_info("Web UI", f"Memory dashboard available at http://127.0.0.1:{memory.web_server_port}")
+    log_info("Web UI", f"Memory dashboard available at http://127.0.0.1:{m.web_server_port}")
 
     # Keep running
     try:
         while True:
             time.sleep(60)
-            memory.sync_all_to_cloud()
+            m.sync_all_to_cloud()
     except KeyboardInterrupt:
-        memory.end_session("Demo session completed")
+        m.end_session("Demo session completed")
         print("\nMemory system stopped")
